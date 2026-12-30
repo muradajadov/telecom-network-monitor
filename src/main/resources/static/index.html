@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Telecom Network Monitor</title>
+<style>
+:root{color-scheme:light;--bg:#eef2f6;--panel:#fff;--ink:#102a43;--muted:#627d98;--line:#d9e2ec;--blue:#0967d2;--good:#0b7a53;--bad:#c5221f}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0b1929;--panel:#12263a;--ink:#e6eef7;--muted:#90a8c0;--line:#243d56;--blue:#62b0ff;--good:#4fd1a1;--bad:#ff8a80}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:980px;margin:auto;padding:32px 16px}
+header{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+h1{margin:0;font-size:26px}
+select{font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}
+#status{color:var(--muted)}
+.now{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px;margin-bottom:20px}
+.now div{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 20px;color:var(--muted)}
+.now b{display:block;font-size:32px;color:var(--ink)}
+svg{width:100%;height:56px}
+polyline{fill:none;stroke:var(--blue);stroke-width:2;vector-effect:non-scaling-stroke}
+#health{margin:18px 0 4px;padding:12px 18px;border-radius:10px;border:1px solid currentColor;font-weight:600}
+.wrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:10px 16px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted);font-weight:500}
+.good{color:var(--good)}.bad{color:var(--bad);font-weight:700}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Telecom Network Monitor</h1>
+    <select id="station" aria-label="Stansiya"></select>
+  </header>
+  <p id="health">Məlumat gözlənilir</p>
+  <p id="status">Yüklənir…</p>
+  <section class="now">
+    <div>Siqnal gücü (RSSI)<b id="rssi">–</b><svg id="rssiChart" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></div>
+    <div>Siqnal/küy (SINR)<b id="sinr">–</b><svg id="sinrChart" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></div>
+    <div>Temperatur<b id="temp">–</b><svg id="tempChart" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg></div>
+  </section>
+  <div class="wrap">
+    <table>
+      <thead><tr><th>Vaxt</th><th>RSSI, dBm</th><th>SINR, dB</th><th>Temperatur, °C</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const select = $('station');
+
+async function get(url) {
+  const res = await fetch(url, {cache: 'no-store'});
+  if (!res.ok) throw new Error(res.status);
+  return res.json();
+}
+
+// son 30 ölçmənin qrafiki, köhnədən yeniyə
+function draw(id, values) {
+  const v = values.slice(0, 30).reverse();
+  const min = Math.min(...v), range = Math.max(...v) - min || 1;
+  $(id).querySelector('polyline').setAttribute('points',
+    v.map((y, i) => `${i * 100 / Math.max(v.length - 1, 1)},${37 - (y - min) / range * 34}`).join(' '));
+}
+
+function showHealth(m) {
+  const problems = [];
+  if (m && m.sinrDb < 0) problems.push('SINR 0 dB-dən aşağıdır');
+  if (m && m.temperatureC > 70) problems.push('temperatur 70 °C-dən yüksəkdir');
+  $('health').textContent = !m ? 'Məlumat gözlənilir'
+    : problems.length ? `Diqqət: ${problems.join(', ')}` : 'Stansiya normal işləyir';
+  $('health').className = !m ? '' : problems.length ? 'bad' : 'good';
+}
+
+async function refresh() {
+  try {
+    const stations = await get('/api/stations');
+    const chosen = select.value;
+    select.replaceChildren(...stations.map(s => new Option(`${s.name} (${s.frequencyMhz} MHz)`, s.id)));
+    if (stations.some(s => String(s.id) === chosen)) select.value = chosen;
+    const list = select.value ? await get(`/api/stations/${select.value}/measurements`) : [];
+
+    const last = list[0];
+    $('rssi').textContent = last ? `${last.rssiDbm} dBm` : '–';
+    $('sinr').textContent = last ? `${last.sinrDb} dB` : '–';
+    $('temp').textContent = last ? `${last.temperatureC} °C` : '–';
+
+    draw('rssiChart', list.map(m => m.rssiDbm));
+    draw('sinrChart', list.map(m => m.sinrDb));
+    draw('tempChart', list.map(m => m.temperatureC));
+    showHealth(last);
+
+    $('rows').replaceChildren(...list.slice(0, 20).map(m => {
+      const tr = document.createElement('tr');
+      const cells = [
+        [new Date(m.measuredAt).toLocaleTimeString('az')],
+        [m.rssiDbm],
+        [m.sinrDb, m.sinrDb < 0 ? 'bad' : 'good'],
+        [m.temperatureC, m.temperatureC > 70 ? 'bad' : '']
+      ];
+      for (const [text, cls] of cells) {
+        const td = tr.insertCell();
+        td.textContent = text;
+        td.className = cls || '';
+      }
+      return tr;
+    }));
+    $('status').textContent = stations.length
+      ? 'Hər 5 saniyədən bir yenilənir'
+      : 'Hələ stansiya yoxdur. API ilə stansiya yaradın.';
+  } catch (e) {
+    $('status').textContent = 'Serverə qoşulmaq olmur. Tətbiqin işlədiyini yoxlayın.';
+  }
+}
+
+async function loop() {
+  await refresh();
+  setTimeout(loop, 5000);
+}
+select.addEventListener('change', refresh);
+loop();
+</script>
+</body>
+</html>
